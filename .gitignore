@@ -1,0 +1,19 @@
+.venv/
+.venv_docs/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
+
+# OCR vendor binaries / models (готовит scripts/prepare_ocr_vendor.sh)
+vendor/tesseract/tessdata/*.traineddata
+vendor/tesseract/linux/
+vendor/tesseract/win64/
+vendor/tesseract/macos/
+vendor/tesseract/**/*.bin
+vendor/tesseract/**/*.dll
+vendor/tesseract/**/*.so*
+!vendor/tesseract/README.md
