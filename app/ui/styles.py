@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QWidget
 
 STYLESHEET = """
 QWidget {
-    font-size: 13px;
+    font-size: 12px;
     color: #243447;
 }
 QMainWindow, QDialog {
@@ -46,18 +48,17 @@ QPushButton {
     background: #3d6f9c;
     color: #ffffff;
     border: none;
-    border-radius: 11px;
-    padding: 8px 16px;
-    font-weight: 600;
-    min-height: 18px;
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 28px;
 }
 QPushButton:hover {
     background: #4a82b5;
 }
 QPushButton:pressed {
     background: #335f87;
-    padding-top: 9px;
-    padding-bottom: 7px;
 }
 QPushButton:disabled {
     background: #b8c9d8;
@@ -302,11 +303,12 @@ QTabBar::tab {
     background: #e8eef5;
     border: 1px solid transparent;
     border-radius: 10px 10px 0 0;
-    padding: 9px 18px;
+    padding: 7px 14px;
     margin: 0 3px 0 0;
     color: #5a738a;
-    font-weight: 600;
-    min-width: 72px;
+    font-size: 12px;
+    font-weight: 500;
+    min-width: 64px;
 }
 QTabBar::tab:hover {
     background: #dceaf6;
@@ -319,7 +321,7 @@ QTabBar::tab:selected {
     border-bottom-color: #ffffff;
 }
 QTabBar#ModeTabs::tab {
-    padding: 10px 20px;
+    padding: 8px 16px;
 }
 QProgressBar {
     border: none;
@@ -337,9 +339,16 @@ QProgressBar::chunk {
 
 
 def apply_theme(app: QApplication) -> None:
-    font = QFont("Segoe UI", 10)
-    if not font.exactMatch():
-        font = QFont("DejaVu Sans", 10)
+    # На Windows pt+DPI часто раздувает подписи на кнопках до обрезки —
+    # фиксируем размер в пикселях для предсказуемой вёрстки.
+    if sys.platform == "win32":
+        font = QFont("Segoe UI")
+        font.setPixelSize(12)
+    else:
+        font = QFont("Segoe UI", 10)
+        if not font.exactMatch():
+            font = QFont("DejaVu Sans", 10)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     app.setFont(font)
     app.setStyleSheet(STYLESHEET)
 
