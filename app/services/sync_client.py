@@ -191,6 +191,34 @@ class SyncClient:
             return self._apply_active_session(access_key, data)
         raise SyncError(data.get("message") or "Не удалось активировать ключ")
 
+    def logout_online(self, *, clear_key: bool = False) -> dict[str, Any]:
+        """Выйти из онлайн: снять устройство на сервере и очистить локальную сессию."""
+        token = self.db.get_setting("session_token")
+        remote: dict[str, Any] = {"ok": False}
+        if token:
+            try:
+                with self._client() as client:
+                    resp = client.post(
+                        "/v1/access/logout",
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                if resp.status_code < 400:
+                    remote = resp.json()
+                else:
+                    remote = {"ok": False, "detail": self._err(resp)}
+            except Exception as exc:  # noqa: BLE001 — локальный выход важнее сети
+                remote = {"ok": False, "detail": str(exc)}
+
+        self.db.set_setting("session_token", "")
+        self.db.set_setting("device_token", "")
+        self.db.set_setting("online_enabled", "0")
+        self.db.set_setting("pending_device_auth", "0")
+        self.db.set_setting("pending_request_code", "")
+        if clear_key:
+            self.db.set_setting("access_key", "")
+            self.db.set_setting("license_hint", "")
+        return {"local": True, "remote": remote}
+
     def poll_device_auth(self) -> dict[str, Any]:
         key = self.db.get_setting("access_key")
         if not key:

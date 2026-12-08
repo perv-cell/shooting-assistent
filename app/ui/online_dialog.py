@@ -392,12 +392,64 @@ class OnlineStatusDialog(QDialog):
         close = QPushButton("Закрыть")
         close.setObjectName("Ghost")
         close.clicked.connect(self.accept)
+        self.logout_btn = QPushButton("Выйти из онлайн")
+        self.logout_btn.setObjectName("Danger")
+        self.logout_btn.clicked.connect(self._logout)
         self.sync_btn = QPushButton("Синхронизировать сейчас")
         self.sync_btn.clicked.connect(self._sync)
         row.addWidget(close)
         row.addStretch(1)
+        row.addWidget(self.logout_btn)
         row.addWidget(self.sync_btn)
         root.addLayout(row)
+
+    def _logout(self) -> None:
+        if self._busy:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Выйти из онлайн",
+            "Отключить этот ПК от онлайн-синхронизации?\n"
+            "Локальные данные останутся. Ключ можно ввести снова позже.\n"
+            "Полный отзыв ключа делает администратор в Telegram (/keys).",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._busy = True
+        self.logout_btn.setEnabled(False)
+        self.sync_btn.setEnabled(False)
+        self.logout_btn.setText("Выход…")
+        run_async(
+            self,
+            self.client.logout_online,
+            on_success=self._on_logout_ok,
+            on_error=self._on_logout_err,
+        )
+
+    def _on_logout_ok(self, _result: dict) -> None:
+        self._busy = False
+        QMessageBox.information(
+            self,
+            "Офлайн",
+            "Онлайн-режим выключен на этом ПК.\nМожно работать локально.",
+        )
+        self.accept()
+
+    def _on_logout_err(self, exc: BaseException) -> None:
+        # Сеть упала до ответа — всё равно гасим локальную сессию
+        self.db.set_setting("session_token", "")
+        self.db.set_setting("device_token", "")
+        self.db.set_setting("online_enabled", "0")
+        self.db.set_setting("pending_device_auth", "0")
+        self._busy = False
+        QMessageBox.warning(
+            self,
+            "Выход",
+            f"Локально онлайн выключен.\nСервер: {exc}",
+        )
+        self.accept()
 
     def _sync(self) -> None:
         if self._busy:

@@ -571,6 +571,14 @@ def online_activate(body: AccessKeyIn) -> dict[str, Any]:
         raise HTTPException(502, str(exc)) from exc
 
 
+@router.post("/online/logout")
+def online_logout() -> dict[str, Any]:
+    try:
+        return sync_client().logout_online()
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @router.post("/sync")
 def sync_now() -> dict[str, Any]:
     try:
