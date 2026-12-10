@@ -7,7 +7,7 @@ __pycache__/
 build/
 dist/
 *.egg-info/
-
+venv
 # OCR vendor binaries / models (готовит scripts/prepare_ocr_vendor.sh)
 vendor/tesseract/tessdata/*.traineddata
 vendor/tesseract/linux/

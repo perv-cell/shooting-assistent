@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QApplication
 
 from app.config import APP_NAME, ensure_dirs, get_or_create_device_id
 from app.db import Database
+from app.services.sync_client import SyncClient
+from app.ui.entry_dialog import EntryDialog
 from app.ui.main_window import MainWindow
 from app.ui.styles import apply_theme
 
@@ -28,6 +30,8 @@ def main() -> int:
     apply_theme(app)
 
     owner = db.local_owner()
+    if not SyncClient(db).online_enabled:
+        EntryDialog(db).exec()
     window = MainWindow(db, owner)
     window.showMaximized()
     return app.exec()

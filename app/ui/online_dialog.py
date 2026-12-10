@@ -49,8 +49,8 @@ class OnlineServerDialog(QDialog):
         root.addWidget(title)
 
         intro = QLabel(
-            "Укажите адрес sync-сервера. После отправки заявки администратор "
-            "получит запрос в Telegram и выдаст вам секретный ключ."
+            "Ключ выдаёт администратор в Telegram и передаёт вам лично.\n"
+            "Укажите адрес сервера и нажмите «У меня уже есть ключ»."
         )
         intro.setObjectName("Subtitle")
         intro.setWordWrap(True)
@@ -94,16 +94,12 @@ class OnlineServerDialog(QDialog):
         self.cancel_btn = QPushButton("Отмена")
         self.cancel_btn.setObjectName("Ghost")
         self.cancel_btn.clicked.connect(self.reject)
-        self.has_key_btn = QPushButton("У меня уже есть ключ")
-        self.has_key_btn.setObjectName("Secondary")
+        self.has_key_btn = QPushButton("Ввести ключ от администратора")
         self.has_key_btn.clicked.connect(self._has_key)
-        self.send_btn = QPushButton("Отправить заявку")
-        self.send_btn.clicked.connect(self._request)
-        self.send_btn.setDefault(True)
+        self.has_key_btn.setDefault(True)
         row.addWidget(self.cancel_btn)
         row.addStretch(1)
         row.addWidget(self.has_key_btn)
-        row.addWidget(self.send_btn)
         root.addLayout(row)
 
     def _save_meta(self) -> bool:
@@ -124,12 +120,10 @@ class OnlineServerDialog(QDialog):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.send_btn.setEnabled(not busy)
         self.has_key_btn.setEnabled(not busy)
         self.server_edit.setEnabled(not busy)
         self.label_edit.setEnabled(not busy)
         self.proxy_edit.setEnabled(not busy)
-        self.send_btn.setText("Отправка…" if busy else "Отправить заявку")
         self.wait_label.setText("Связь с сервером…" if busy else "")
 
     def _has_key(self) -> None:
@@ -376,13 +370,17 @@ class OnlineStatusDialog(QDialog):
         root.setContentsMargins(18, 18, 18, 16)
         root.setSpacing(12)
 
-        title = QLabel("Онлайн включён")
+        title = QLabel("Личный кабинет")
         title.setObjectName("Title")
         root.addWidget(title)
 
         hint = self.db.get_setting("license_hint") or "****"
         rev = self.db.get_setting("sync_revision", "0")
-        status = QLabel(f"Ключ …{hint}\nРевизия sync: {rev}\nСервер: {self.client.server_url}")
+        status = QLabel(
+            f"Ключ …{hint}\nРевизия: {rev}\n"
+            "Другие компьютеры с этим ключом в том же кабинете.\n"
+            f"Сервер: {self.client.server_url}"
+        )
         status.setObjectName("StatusBannerOnline")
         status.setWordWrap(True)
         root.addWidget(status)
@@ -392,7 +390,7 @@ class OnlineStatusDialog(QDialog):
         close = QPushButton("Закрыть")
         close.setObjectName("Ghost")
         close.clicked.connect(self.accept)
-        self.logout_btn = QPushButton("Выйти из онлайн")
+        self.logout_btn = QPushButton("Выйти в офлайн")
         self.logout_btn.setObjectName("Danger")
         self.logout_btn.clicked.connect(self._logout)
         self.sync_btn = QPushButton("Синхронизировать сейчас")
@@ -408,10 +406,10 @@ class OnlineStatusDialog(QDialog):
             return
         answer = QMessageBox.question(
             self,
-            "Выйти из онлайн",
-            "Отключить этот ПК от онлайн-синхронизации?\n"
-            "Локальные данные останутся. Ключ можно ввести снова позже.\n"
-            "Полный отзыв ключа делает администратор в Telegram (/keys).",
+            "Выйти в офлайн",
+            "Этот компьютер выйдет из личного кабинета.\n"
+            "Локальные данные останутся. Другие компьютеры с этим ключом не отключатся.\n"
+            "Ключ можно ввести снова. Отозвать его может администратор в Telegram.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -433,7 +431,7 @@ class OnlineStatusDialog(QDialog):
         QMessageBox.information(
             self,
             "Офлайн",
-            "Онлайн-режим выключен на этом ПК.\nМожно работать локально.",
+            "Этот компьютер снова в офлайне.\nЛичный кабинет на других ваших ПК не закрыт.",
         )
         self.accept()
 
@@ -468,10 +466,52 @@ class OnlineStatusDialog(QDialog):
         self._busy = False
         self.sync_btn.setEnabled(True)
         self.sync_btn.setText("Синхронизировать сейчас")
+        if result.get("status") == "admin_changes":
+            answer = QMessageBox.question(
+                self,
+                "Изменения администратора",
+                result.get("message")
+                or "Администратор изменил состав. Чтобы синхронизироваться, примите его изменения.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self.client.db.set_setting("admin_hold", "1")
+                QMessageBox.information(
+                    self,
+                    "Синхронизация остановлена",
+                    "Данные, включая взвод, остаются на этом компьютере. "
+                    "Пока вы не примете изменение администратора, ваши правки на сервер не уйдут.",
+                )
+                return
+            self._busy = True
+            self.sync_btn.setEnabled(False)
+            run_async(
+                self,
+                self.client.accept_admin_changes,
+                on_success=self._on_admin_ok,
+                on_error=self._on_sync_err,
+            )
+            return
+        message = result.get("message") or ""
+        if result.get("status") == "pending_approval":
+            message = message or "Изменения отправлены. Они синхронизируются после подтверждения администратора."
+        elif result.get("status") == "accepted":
+            message = message or "Изменения синхронизированы."
+        elif result.get("status") == "rejected":
+            message = message or "Изменения не синхронизированы."
+        else:
+            message = message or "Синхронизация выполнена."
+        QMessageBox.information(self, "Синхронизация", message)
+
+    def _on_admin_ok(self, result: dict) -> None:
+        self._busy = False
+        self.sync_btn.setEnabled(True)
+        self.sync_btn.setText("Синхронизировать сейчас")
         QMessageBox.information(
             self,
             "Синхронизация",
-            f"Статус: {result.get('status')}\nРевизия: {result.get('revision')}",
+            result.get("message") or "Изменения администратора приняты.",
         )
 
     def _on_sync_err(self, exc: BaseException) -> None:

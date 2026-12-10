@@ -38,12 +38,8 @@ from app.ui.group_session_dialog import GroupSessionDialog
 from app.ui.import_wizard import ImportWizardDialog
 from app.ui.journal_import_dialog import JournalImportDialog
 from app.ui.async_work import run_async
-from app.ui.online_dialog import (
-    OnlineKeyDialog,
-    OnlineServerDialog,
-    OnlineStatusDialog,
-    show_request_sent_message,
-)
+from app.ui.entry_dialog import EntryDialog
+from app.ui.online_dialog import OnlineStatusDialog
 from app.ui.student_card import StudentCardWidget
 from app.ui.student_dialog import StudentDialog
 from app.ui.styles import refresh_widget_style
@@ -55,11 +51,6 @@ class MainWindow(QMainWindow):
         self.db = db
         self.user = user
         self.sync = SyncClient(db)
-        self._key_dialog_open = False
-        self._online_poll_busy = False
-        self._online_poll = QTimer(self)
-        self._online_poll.setInterval(5000)
-        self._online_poll.timeout.connect(self._poll_online_activation)
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(1200, 800)
 
@@ -108,7 +99,7 @@ class MainWindow(QMainWindow):
         catalogs_btn = QPushButton("Справочники")
         catalogs_btn.setObjectName("Secondary")
         catalogs_btn.clicked.connect(self._catalogs_menu)
-        online_btn = QPushButton("Онлайн")
+        online_btn = QPushButton("Кабинет")
         online_btn.setObjectName("Secondary")
         online_btn.clicked.connect(self._online)
         sync_btn = QPushButton("Синхронизация")
@@ -146,6 +137,10 @@ class MainWindow(QMainWindow):
         self.group_filter = QComboBox()
         self.group_filter.currentIndexChanged.connect(self._on_filters_changed)
         left_layout.addWidget(self.group_filter)
+        del_group = QPushButton("Удалить группу")
+        del_group.setObjectName("Danger")
+        del_group.clicked.connect(self._delete_group)
+        left_layout.addWidget(del_group)
 
         self.summary = QLabel("")
         self.summary.setObjectName("StatsBanner")
@@ -182,18 +177,15 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
 
-        self.statusBar().showMessage(
-            "Локальный режим без входа. Онлайн — по секретному ключу после подтверждения в Telegram."
-        )
+        self.statusBar().showMessage(self._mode_text())
         self._reload_groups()
         self._reload_students()
-        if (
-            not self.sync.online_enabled
-            and self.db.get_setting("pending_request_code")
-            and self.db.get_setting("pending_device_auth") != "1"
-        ):
-            self._online_poll.start()
-            self.statusBar().showMessage("Ожидаем подтверждения заявки в Telegram…")
+        self._probe_busy = False
+        self._probe_timer = QTimer(self)
+        self._probe_timer.setInterval(20000)
+        self._probe_timer.timeout.connect(self._probe_online)
+        self._probe_timer.start()
+        self._probe_online()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -203,9 +195,60 @@ class MainWindow(QMainWindow):
 
     def _mode_text(self) -> str:
         if self.sync.online_enabled:
+            who = self.db.get_setting("teacher_name") or self.db.get_setting("teacher_login")
             hint = self.db.get_setting("license_hint") or "****"
-            return f"●  ONLINE · ключ …{hint}"
-        return "○  OFFLINE · локальные данные этого ПК"
+            if who:
+                return f"●  Кабинет · {who}"
+            return f"●  Кабинет · ключ …{hint}"
+        return "○  Офлайн · только этот компьютер"
+
+    def _probe_online(self) -> None:
+        if self._probe_busy or not self.sync.online_enabled:
+            return
+        self._probe_busy = True
+        run_async(
+            self,
+            self.sync.probe_session,
+            on_success=self._on_probe,
+            on_error=self._on_probe_err,
+        )
+
+    def _on_probe(self, data: dict) -> None:
+        self._probe_busy = False
+        self._refresh_status_chip()
+        if data.get("checked") and not data.get("online"):
+            self.statusBar().showMessage(
+                data.get("detail") or "Этот компьютер отвязан от ключа. Онлайн выключен.",
+                8000,
+            )
+            return
+        if data.get("online"):
+            run_async(
+                self,
+                self.sync.proposal_status,
+                on_success=self._on_sync_notice,
+                on_error=self._on_probe_err,
+            )
+
+    def _on_probe_err(self, _exc: BaseException) -> None:
+        self._probe_busy = False
+
+    def _on_sync_notice(self, data: dict) -> None:
+        status = data.get("status")
+        if status == "admin_changes" and data.get("notify"):
+            self._ask_admin_changes(data.get("message") or "")
+            return
+        if not data.get("notify"):
+            return
+        self._reload_groups()
+        self._reload_students()
+        self._update_summary()
+        message = data.get("message") or ""
+        if status == "accepted":
+            QMessageBox.information(self, "Синхронизация", message)
+        elif status == "rejected":
+            QMessageBox.warning(self, "Синхронизация", message)
+        self.statusBar().showMessage(message, 8000)
 
     def _refresh_status_chip(self) -> None:
         self.status_chip.setText(self._mode_text())
@@ -291,6 +334,39 @@ class MainWindow(QMainWindow):
             return
         self._reload_groups()
         self.statusBar().showMessage(f"Группа «{name.strip()}» создана", 4000)
+
+    def _delete_group(self) -> None:
+        group_id = self.group_filter.currentData()
+        if group_id is None:
+            QMessageBox.information(
+                self,
+                "Группа",
+                "Сначала выберите конкретный взвод / группу в списке слева "
+                "(не «Все доступные»).",
+            )
+            return
+        name = self.group_filter.currentText()
+        stats = self.db.group_summary(self.user, group_id)
+        answer = QMessageBox.question(
+            self,
+            "Удалить группу",
+            f"Удалить «{name}»?\n\n"
+            f"Ученики ({stats['students']}) останутся в журнале, но окажутся без группы. "
+            "Их стрельбы не удалятся.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.db.delete_group(int(group_id))
+        except Exception as exc:
+            QMessageBox.warning(self, "Группа", f"Не удалось удалить: {exc}")
+            return
+        self.card.set_student(None)
+        self._reload_groups()
+        self._reload_students()
+        self.statusBar().showMessage(f"Группа «{name}» удалена", 4000)
 
     def _selected_group_id(self) -> int | None:
         group_id = self.group_filter.currentData()
@@ -417,82 +493,10 @@ class MainWindow(QMainWindow):
             OnlineStatusDialog(self.db, self).exec()
             self._after_online_change()
             return
-
-        if self.db.get_setting("pending_device_auth") == "1":
-            self._open_key_dialog(approved=False)
-            return
-
-        pending = self.db.get_setting("pending_request_code")
-        if pending:
-            show_request_sent_message(self, pending)
-            self._online_poll.start()
-            self.statusBar().showMessage("Ожидаем подтверждения заявки в Telegram…")
-            self._poll_online_activation()
-            return
-
-        dlg = OnlineServerDialog(self.db, self)
-        if dlg.exec() != OnlineServerDialog.DialogCode.Accepted:
-            return
-
-        if dlg.result_mode == OnlineServerDialog.HAS_KEY:
-            self._open_key_dialog(approved=False)
-            return
-
-        code = self.db.get_setting("pending_request_code") or self.db.get_setting(
-            "last_request_code", ""
-        )
-        show_request_sent_message(self, code)
-        self._online_poll.start()
-        self.statusBar().showMessage("Ожидаем подтверждения заявки в Telegram…")
-
-    def _open_key_dialog(self, *, approved: bool) -> None:
-        if self._key_dialog_open:
-            return
-        self._key_dialog_open = True
-        try:
-            OnlineKeyDialog(self.db, self, approved=approved).exec()
-        finally:
-            self._key_dialog_open = False
+        EntryDialog(self.db, self).exec()
         self._after_online_change()
 
-    def _poll_online_activation(self) -> None:
-        if self.sync.online_enabled or self._key_dialog_open or self._online_poll_busy:
-            if self.sync.online_enabled or self._key_dialog_open:
-                self._online_poll.stop()
-            return
-        if not self.db.get_setting("pending_request_code"):
-            self._online_poll.stop()
-            return
-        self._online_poll_busy = True
-        run_async(
-            self,
-            self.sync.poll_request_status,
-            on_success=self._on_online_poll_ok,
-            on_error=self._on_online_poll_err,
-        )
-
-    def _on_online_poll_ok(self, data: dict) -> None:
-        self._online_poll_busy = False
-        status = data.get("status")
-        if status == "approved":
-            self._online_poll.stop()
-            self.statusBar().showMessage("Заявка одобрена — введите ключ из Telegram", 8000)
-            self._open_key_dialog(approved=True)
-        elif status == "rejected":
-            self._online_poll.stop()
-            self.db.set_setting("pending_request_code", "")
-            QMessageBox.warning(
-                self,
-                "Заявка отклонена",
-                "Администратор отклонил заявку на онлайн-доступ.",
-            )
-
-    def _on_online_poll_err(self, _exc: BaseException) -> None:
-        self._online_poll_busy = False
-
     def _after_online_change(self) -> None:
-        if self.sync.online_enabled:
-            self._online_poll.stop()
         self._refresh_status_chip()
         self._reload_groups()
         self._reload_students()
@@ -520,7 +524,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Синхронизация",
-                "Сначала включите онлайн-режим кнопкой «Онлайн».",
+                "Синхронизация доступна из личного кабинета. Войдите по ключу.",
             )
             self._online()
             return
@@ -537,18 +541,62 @@ class MainWindow(QMainWindow):
         self._reload_students()
         self._update_summary()
         self._refresh_status_chip()
-        self.statusBar().showMessage(
-            f"Синхронизация: {result.get('status')} · ревизия {result.get('revision')}",
-            6000,
-        )
-        QMessageBox.information(
+        if result.get("status") == "admin_changes":
+            self._ask_admin_changes(result.get("message") or "")
+            return
+        message = result.get("message") or ""
+        if result.get("status") == "pending_approval":
+            self.statusBar().showMessage(message, 8000)
+            QMessageBox.information(self, "Синхронизация", message)
+            return
+        if result.get("status") == "accepted":
+            message = message or "Изменения синхронизированы."
+        elif result.get("status") == "rejected":
+            message = message or "Изменения не синхронизированы."
+        else:
+            message = message or "Синхронизация выполнена."
+        self.statusBar().showMessage(message, 8000)
+        QMessageBox.information(self, "Синхронизация", message)
+
+    def _ask_admin_changes(self, message: str) -> None:
+        answer = QMessageBox.question(
             self,
-            "Синхронизация",
-            f"Готово.\nСтатус: {result.get('status')}\nРевизия: {result.get('revision')}\n"
-            "Уведомление отправлено администратору в Telegram.",
+            "Изменения администратора",
+            message or "Администратор изменил состав. Чтобы синхронизироваться, примите его изменения.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.sync.db.set_setting("admin_hold", "1")
+            self.statusBar().showMessage(
+                "Синхронизация остановлена: изменение администратора не принято",
+                8000,
+            )
+            QMessageBox.information(
+                self,
+                "Синхронизация остановлена",
+                "Данные, включая взвод, остаются на этом компьютере. "
+                "Пока вы не примете изменение администратора, ваши правки на сервер не уйдут.",
+            )
+            return
+        self.statusBar().showMessage("Принимаем изменения администратора…")
+        run_async(
+            self,
+            self.sync.accept_admin_changes,
+            on_success=self._on_admin_ok,
+            on_error=self._on_sync_err,
         )
 
+    def _on_admin_ok(self, result: dict) -> None:
+        self._reload_groups()
+        self._reload_students()
+        self._update_summary()
+        message = result.get("message") or "Изменения администратора приняты."
+        self.statusBar().showMessage(message, 8000)
+        QMessageBox.information(self, "Синхронизация", message)
+
     def _on_sync_err(self, exc: BaseException) -> None:
+        self._refresh_status_chip()
         if isinstance(exc, SyncError):
             QMessageBox.warning(self, "Синхронизация", str(exc))
         else:

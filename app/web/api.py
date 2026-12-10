@@ -139,6 +139,11 @@ class AccessKeyIn(BaseModel):
     access_key: str = Field(min_length=1)
 
 
+class LoginIn(BaseModel):
+    login: str = Field(min_length=1)
+    access_key: str = Field(min_length=1)
+
+
 # ── health / status ───────────────────────────────────────
 
 
@@ -162,6 +167,7 @@ def status() -> dict[str, Any]:
         "sync_revision": int(db.get_setting("sync_revision", "0") or 0),
         "pending_request_code": db.get_setting("pending_request_code") or "",
         "pending_device_auth": db.get_setting("pending_device_auth") == "1",
+        "pending_sync": db.get_setting("pending_sync") == "1",
         "device_id": sync.device_id,
         "device_label": sync.device_label,
         "user": user_dict(user),
@@ -186,6 +192,15 @@ def create_group(body: GroupIn) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
     return group_dict(g)
+
+
+@router.delete("/groups/{group_id}")
+def delete_group(group_id: int) -> dict[str, Any]:
+    try:
+        get_db().delete_group(group_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"ok": True}
 
 
 @router.get("/groups/{group_id}/summary")
@@ -561,6 +576,16 @@ def online_poll() -> dict[str, Any]:
         raise HTTPException(502, str(exc)) from exc
 
 
+@router.post("/online/login")
+def online_login(body: LoginIn) -> dict[str, Any]:
+    try:
+        return sync_client().login(body.login, body.access_key)
+    except SyncError as exc:
+        raise HTTPException(exc.status or 400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @router.post("/online/activate")
 def online_activate(body: AccessKeyIn) -> dict[str, Any]:
     try:
@@ -571,10 +596,52 @@ def online_activate(body: AccessKeyIn) -> dict[str, Any]:
         raise HTTPException(502, str(exc)) from exc
 
 
+@router.get("/online/session")
+def online_session() -> dict[str, Any]:
+    try:
+        return sync_client().probe_session()
+    except SyncError as exc:
+        return {"online": False, "checked": True, "detail": str(exc)}
+    except Exception:
+        return {"online": sync_client().online_enabled, "checked": False}
+
+
 @router.post("/online/logout")
 def online_logout() -> dict[str, Any]:
     try:
         return sync_client().logout_online()
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.get("/sync/proposal")
+def sync_proposal() -> dict[str, Any]:
+    try:
+        return sync_client().proposal_status()
+    except SyncError as exc:
+        raise HTTPException(exc.status or 400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.post("/sync/decline-admin")
+def sync_decline_admin() -> dict[str, Any]:
+    sync_client().db.set_setting("admin_hold", "1")
+    return {
+        "status": "declined_admin",
+        "message": (
+            "Данные, включая взвод, остаются на этом компьютере. "
+            "Пока вы не примете изменение администратора, ваши правки на сервер не уйдут."
+        ),
+    }
+
+
+@router.post("/sync/accept-admin")
+def sync_accept_admin() -> dict[str, Any]:
+    try:
+        return sync_client().accept_admin_changes()
+    except SyncError as exc:
+        raise HTTPException(exc.status or 400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
 

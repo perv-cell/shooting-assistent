@@ -609,6 +609,13 @@ class Database:
             row = conn.execute("SELECT * FROM groups WHERE id = ?", (gid,)).fetchone()
             return Group(row["id"], row["uuid"], row["name"], row["description"])
 
+    def delete_group(self, group_id: int) -> None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT id FROM groups WHERE id = ?", (group_id,)).fetchone()
+            if not row:
+                raise ValueError("Группа не найдена")
+            conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
+
     def list_groups_for_user(self, user: User) -> list[Group]:
         # Локальное однопользовательское рабочее место — видны все группы на этом ПК
         with self.connect() as conn:
